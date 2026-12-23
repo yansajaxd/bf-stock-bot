@@ -1,0 +1,149 @@
+import json
+import re
+import urllib.request
+from pathlib import Path
+from html import unescape
+
+URL = "https://fruityblox.com/stock"
+STATE_FILE = Path("state.json")
+MESSAGE_FILE = Path("message.txt")
+
+
+def get_stock():
+    request = urllib.request.Request(
+        URL,
+        headers={"User-Agent": "Mozilla/5.0"}
+    )
+
+    with urllib.request.urlopen(request, timeout=25) as response:
+        html = response.read().decode("utf-8")
+
+    # Baca data stock dari payload Next.js
+    match = re.search(
+        r'\{\\"normal\\":(\[.*?\]),\\"mirage\\":(\[.*?\])',
+        html,
+        re.S
+    )
+
+    if match:
+        normal = json.loads(
+            match.group(1).replace('\\"', '"').replace('\\\\', '\\')
+        )
+        mirage = json.loads(
+            match.group(2).replace('\\"', '"').replace('\\\\', '\\')
+        )
+        return {"normal": normal, "mirage": mirage}
+
+    # Cadangan: baca kartu stock dari HTML
+    sections = re.findall(
+        r"<section>(.*?)</section>", html, re.S
+    )
+
+    result = {"normal": [], "mirage": []}
+
+    for section in sections:
+        heading = re.search(
+            r"<h2[^>]*>([^<]+)</h2>", section
+        )
+        if not heading:
+            continue
+
+        dealer = (
+            "mirage"
+            if heading.group(1).strip().lower().startswith("mirage")
+            else "normal"
+        )
+
+        cards = re.finditer(
+            r'<a href="/items/([^"]+)"[^>]*>(.*?)</a>',
+            section,
+            re.S
+        )
+
+        for card in cards:
+            body = card.group(2)
+            name = re.search(r"<h3[^>]*>([^<]+)</h3>", body)
+
+            if not name:
+                continue
+
+            prices = [
+                int(x.replace(",", ""))
+                for x in re.findall(r">([\d,]{2,})<", body)
+            ]
+
+            fruit = {
+                "name": unescape(name.group(1).strip()),
+                "price": prices[0] if prices else 0,
+                "robuxPrice": prices[1] if len(prices) > 1 else 0
+            }
+            result[dealer].append(fruit)
+
+    if not result["normal"] and not result["mirage"]:
+        raise ValueError("Data stock tidak ditemukan!")
+
+    return result
+
+
+def make_message(stock, changed):
+    lines = ["🏴‍☠️ BLOX FRUITS STOCK UPDATE", ""]
+
+    for dealer in changed:
+        title = dealer.upper()
+        lines.append(f"🍎 {title} STOCK")
+
+        for fruit in stock[dealer]:
+            name = fruit.get("name", "Unknown")
+            beli = fruit.get("price", 0)
+            robux = fruit.get("robuxPrice", 0)
+
+            lines.append(
+                f"• {name} — ${beli:,} | R$ {robux:,}"
+            )
+
+        lines.append("")
+
+    lines.append("🤖 BF Stock Monitor")
+    return "\n".join(lines)
+
+
+def main():
+    stock = get_stock()
+
+    # Pastikan kedua dealer berhasil terbaca
+    if not stock["normal"] or not stock["mirage"]:
+        raise ValueError("Salah satu stock kosong. Coba lagi nanti.")
+
+    if STATE_FILE.exists():
+        old = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    else:
+        old = None
+
+    if old is None:
+        print("Stock awal berhasil disimpan.")
+        MESSAGE_FILE.write_text(
+            "BF Stock Monitor aktif. Menunggu perubahan stock.",
+            encoding="utf-8"
+        )
+    else:
+        changed = []
+
+        for dealer in ("normal", "mirage"):
+            if old.get(dealer) != stock.get(dealer):
+                changed.append(dealer)
+
+        if changed:
+            message = make_message(stock, changed)
+            MESSAGE_FILE.write_text(message, encoding="utf-8")
+            print(message)
+        else:
+            print("Belum ada perubahan stock.")
+
+    STATE_FILE.write_text(
+        json.dumps(stock, indent=2, ensure_ascii=False),
+        encoding="utf-8"
+    )
+
+
+if __name__ == "__main__":
+    main()
